@@ -1,0 +1,15 @@
+name: '🚀 1-Click Starter Pack'
+description: 'Get Quickdraw now plus a pre-filled link for your Pull Shark PR.'
+title: '[Unlock] Starter pack'
+labels: ['quickdraw', 'starter-pack']
+body:
+  - type: markdown
+    attributes:
+      value: '1. Star this repo. 2. Submit this issue: the bot closes it (Quickdraw!) and replies with a 1-click pre-filled PR link for Pull Shark + Pair Extraordinaire.'
+  - type: input
+    id: repo
+    attributes:
+      label: 'Your featured repo URL (optional)'
+      placeholder: 'https://github.com/you/your-repo'
+    validations:
+      required: false

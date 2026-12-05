@@ -1,0 +1,15 @@
+name: '🧠 Q&A Hunt'
+description: 'Ask a question in Q&A, answer it, the bot accepts your answer (Galaxy Brain).'
+title: '[Unlock] Q&A hunt checklist'
+labels: ['galaxy-brain']
+body:
+  - type: markdown
+    attributes:
+      value: 'Star the repo, then open a Q&A discussion and post a technical answer. The galaxy-brain bot marks helpful answers as accepted automatically. Submit this issue to get the full onboarding comment; the bot closes it in seconds.'
+  - type: checkboxes
+    id: steps
+    attributes:
+      label: 'Steps'
+      options:
+        - label: 'I starred the repository'
+        - label: 'I opened/answered a Q&A discussion'

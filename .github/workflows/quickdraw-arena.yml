@@ -1,0 +1,80 @@
+name: "⚡ Quickdraw & 1-Click Onboarding Issue Bot"
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: quickdraw-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  handle-issue:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate 1-Click Deep Links & Auto-Close Quickdraw Issues
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const issue = context.payload.issue;
+            const issueNumber = issue.number;
+            const author = issue.user.login;
+            const authorId = issue.user.id;
+            const titleLower = (issue.title || '').toLowerCase();
+
+            if (author.toLowerCase() === owner.toLowerCase()) {
+              core.info('Issue opened by repo owner; skipping bot.');
+              return;
+            }
+
+            // do not close maintainer-pinned quest issues
+            const labels = (issue.labels || []).map(l => (l.name || '').toLowerCase());
+            if (labels.includes('good first issue') || labels.includes('pinned-quest')) {
+              core.info('Pinned quest issue; skipping auto-close.');
+              return;
+            }
+
+            if (!titleLower.includes('quickdraw') && !titleLower.includes('unlock')) {
+              core.info('Not a Quickdraw/Unlock issue; ignoring.');
+              return;
+            }
+
+            const sampleJson = encodeURIComponent(JSON.stringify({
+              username: author,
+              name: author,
+              target_badges: ['Pull Shark', 'Pair Extraordinaire', 'Quickdraw', 'Galaxy Brain'],
+              arena_prs_count: 1,
+              updated_at: new Date().toISOString().slice(0, 10),
+            }, null, 2) + '\n');
+
+            const oneClickPrUrl = `https://github.com/${owner}/${repo}/new/main?filename=contributors/${author}.json&value=${sampleJson}&message=${encodeURIComponent(`feat(arena): add @${author} profile`)}&description=${encodeURIComponent(`Co-authored-by: ${author} <${authorId}+${author}@users.noreply.github.com>`)}`.replace(/\(/g, '%28').replace(/\)/g, '%29');
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: issueNumber,
+              body: [
+                `## ⚡ Welcome to the Arena, @${author}!`,
+                ``,
+                `1. **⚡ Quickdraw unlocked:** closing this issue right now (under 15s) so you instantly earn the **⚡ Quickdraw** badge!`,
+                `2. **⭐ Step 1:** Click **Star** at the top-right of [**${owner}/${repo}**](https://github.com/${owner}/${repo}).`,
+                `3. **🦈👯 Step 2 — Pull Shark + Pair Extraordinaire:**`,
+                `   👉 [**Click here to open your pre-filled PR in 1 click!**](${oneClickPrUrl})`,
+                `   *(Everything pre-filled, including the \`Co-authored-by:\` trailer — then open the pull request and comment /recheck; the bot merges it)*`,
+                `4. **🧠 Step 3 — Galaxy Brain:**`,
+                `   👉 Open a Q&A discussion and answer it — the **Galaxy Brain Bot** marks your answer as **Accepted** automatically!`,
+              ].join('\n'),
+            });
+
+            await github.rest.issues.update({
+              owner,
+              repo,
+              issue_number: issueNumber,
+              state: 'closed',
+              state_reason: 'completed',
+            });

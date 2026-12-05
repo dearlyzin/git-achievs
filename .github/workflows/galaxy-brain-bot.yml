@@ -1,0 +1,110 @@
+name: "🧠 Galaxy Brain Auto-Accept Discussion Bot"
+
+on:
+  discussion_comment:
+    types: [created]
+
+permissions:
+ # The stargazer lookups need these scopes with the default GITHUB_TOKEN.
+ discussions: write
+ issues: write
+ contents: write
+ pull-requests: write
+
+concurrency:
+  group: galaxy-${{ github.event.discussion.number }}
+  cancel-in-progress: false
+
+jobs:
+  auto-accept-answer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Star Gate & Mark Comment as Accepted Answer
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const comment = context.payload.comment;
+            const discussion = context.payload.discussion;
+            const commenter = comment.user.login;
+            const commenterLower = commenter.toLowerCase();
+            const isOwner = commenterLower === owner.toLowerCase();
+
+            if (commenter.endsWith('[bot]') || context.payload.sender?.type === 'Bot') {
+             core.info('Bot comment; skipping.');
+             return;
+            }
+
+            let hasStarred = isOwner;
+            let starCheckFailed = false;
+            if (!isOwner) {
+              const lookups = [
+                async () => {
+                  for (let page = 1; page <= 10 && !hasStarred; page++) {
+                    const res = await github.rest.activity.listStargazersForRepo({ owner, repo, per_page: 100, page });
+                    hasStarred = res.data.some(u => (u.login || '').toLowerCase() === commenterLower);
+                    if (res.data.length < 100) break;
+                  }
+                },
+                async () => {
+                  let cursor = null;
+                  for (let page = 0; page < 10 && !hasStarred; page++) {
+                    const q = await github.graphql('query($owner: String!, $repo: String!, $after: String) { repository(owner: $owner, name: $repo) { stargazers(first: 100, after: $after) { nodes { login } pageInfo { hasNextPage endCursor } } } }', { owner, repo, after: cursor });
+                    const conn = (q.repository && q.repository.stargazers) || {};
+                    const nodes = conn.nodes || [];
+                    hasStarred = nodes.some(n => (n.login || '').toLowerCase() === commenterLower);
+                    const info = conn.pageInfo || {};
+                    if (!info.hasNextPage) break;
+                    cursor = info.endCursor;
+                  }
+                }
+              ];
+              for (const lookup of lookups) {
+                try {
+                  await lookup();
+                  starCheckFailed = false;
+                  break;
+                } catch (err) {
+                  starCheckFailed = true;
+                  core.warning('Star lookup error (' + String(err.message).slice(0, 200) + ').');
+                }
+              }
+            }
+            if (!hasStarred && starCheckFailed) {
+              await github.graphql('mutation($discId: ID!, $b: String!) { addDiscussionComment(input: { discussionId: $discId, body: $b }) { comment { id } } }', { discId: discussion.node_id, body: 'Hi @' + commenter + ', I could not read the stargazer list in this run. Please post your reply again in a moment so I can verify it.' });
+              return;
+            }
+            if (!hasStarred) {
+             await github.graphql(
+             `mutation($discId: ID!, $b: String!) {
+             addDiscussionComment(input: { discussionId: $discId, body: $b }) { comment { id } }
+             }`,
+             {
+             discId: discussion.node_id,
+             body: `👋 Hi @${commenter}! To activate the **🧠 Galaxy Brain Auto-Accept Bot**, please click **⭐ Star** at the top-right of [**${owner}/${repo}**](https://github.com/${owner}/${repo}) and post another comment!`,
+             }
+             );
+             return;
+            }
+
+            try {
+             await github.graphql(
+             `mutation($commentId: ID!) {
+             markDiscussionCommentAsAnswer(input: { id: $commentId }) { discussion { id } }
+             }`,
+             { commentId: comment.node_id }
+             );
+             core.info(`Marked comment by @${commenter} as Accepted Answer.`);
+            } catch (err) {
+             core.warning(`markDiscussionCommentAsAnswer failed: ${err.message}`);
+             await github.graphql(
+             `mutation($discId: ID!, $b: String!) {
+             addDiscussionComment(input: { discussionId: $discId, body: $b }) { comment { id } }
+             }`,
+             {
+             discId: discussion.node_id,
+             body: `💡 @${commenter}, I could not mark this reply as the Accepted Answer (${err.message.includes('Category') ? 'this discussion is not in the **Q&A category**' : 'GitHub rejected the mutation'}). Please open your question in the [Q&A category](https://github.com/${owner}/${repo}/discussions/categories/q-a) and answer there — the bot will accept it automatically!`,
+             }
+             );
+            }

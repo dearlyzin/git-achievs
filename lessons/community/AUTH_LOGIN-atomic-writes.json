@@ -1,0 +1,9 @@
+{
+  "id": "dearlyzin-atomic-writes",
+  "author": "dearlyzin",
+  "title": "Use atomic writes for shared files",
+  "category": "backend",
+  "language": "python",
+  "problem": "Two bots writing the same JSON file concurrently can corrupt state and lose progress for contributors.",
+  "solution": "Write to a temp file in the same directory then os.replace it onto the target so readers only ever see a complete file."
+}

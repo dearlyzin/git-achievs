@@ -1,0 +1,15 @@
+name: '⚡ Quickdraw Instant'
+description: 'Open and the bot closes it in under 15 seconds to unlock Quickdraw.'
+title: '[Quickdraw] Unlock request'
+labels: ['quickdraw']
+body:
+  - type: markdown
+    attributes:
+      value: 'Click Submit new issue. The quickdraw bot will close this issue within 15 seconds, unlocking the Quickdraw achievement. Star the repo first!'
+  - type: input
+    id: note
+    attributes:
+      label: 'Say hello to the community'
+      placeholder: 'Hunting Quickdraw!'
+    validations:
+      required: false

@@ -1,0 +1,72 @@
+name: "⭐ Star-Triggered Pending PR Auto-Merger"
+
+on:
+  watch:
+    types: [started]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: star-merge-${{ github.event.sender.login }}
+  cancel-in-progress: false
+
+jobs:
+  merge-on-star:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check if New Stargazer Has an Open Safe PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const stargazer = context.payload.sender.login;
+            const starLower = stargazer.toLowerCase();
+
+            if (starLower === owner.toLowerCase()) {
+             core.info('Owner starred own repo; nothing to merge.');
+             return;
+            }
+
+            const { data: prs } = await github.rest.pulls.list({ owner, repo, state: 'open', per_page: 50 });
+
+            for (const pr of prs) {
+             if (pr.user.login.toLowerCase() !== starLower) continue;
+
+             const { data: files } = await github.rest.pulls.listFiles({ owner, repo, pull_number: pr.number, per_page: 100 });
+
+             // Only auto-merge safe arena paths (contributor cards and hall of fame rows).
+             const unsafe = files.some(f => {
+             const fn = f.filename;
+             return !(fn === 'HALL_OF_FAME.md' || (fn.startsWith('contributors/') && fn.endsWith('.json')));
+             });
+             if (unsafe) continue;
+
+             try {
+             await github.rest.pulls.createReview({
+             owner, repo, pull_number: pr.number, event: 'APPROVE',
+             body: `⭐ Thanks for starring the Arena, @${stargazer}! Auto-approving PR #${pr.number}.`,
+             });
+             } catch (e) { /* best-effort */ }
+
+             const trailer = `Co-authored-by: ${stargazer} <${pr.user.id}+${stargazer}@users.noreply.github.com>`;
+             try {
+             await github.rest.pulls.merge({
+             owner, repo, pull_number: pr.number,
+             merge_method: 'merge',
+             commit_title: `feat(arena): merge contributor PR #${pr.number} from @${stargazer}`,
+             commit_message: `${trailer}\nCo-authored-by: ${owner} <${owner.toLowerCase()}@users.noreply.github.com>`,
+             });
+             } catch (err) {
+             core.warning(`Merge of PR #${pr.number} failed: ${err.message}`);
+             continue;
+             }
+
+             await github.rest.issues.createComment({
+             owner, repo, issue_number: pr.number,
+             body: `🎉 **Star detected (⭐)!** Your PR #${pr.number} was automatically merged, @${stargazer}! Enjoy your **🦈 Pull Shark** & **👯 Pair Extraordinaire** progress!`,
+             });
+            }

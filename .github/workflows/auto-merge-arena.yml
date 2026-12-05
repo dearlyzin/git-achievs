@@ -1,0 +1,239 @@
+name: "🛡️ 5-Gate Moderation & Instant Auto-Merge Bot"
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+
+concurrency:
+  group: moderation-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  moderation-and-merge:
+    runs-on: ubuntu-latest
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/recheck')
+    steps:
+      - name: Run 5-Gate Moderation Audit & Tiered Merge
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const prNumber = context.payload.issue.number;
+
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            if (pr.state !== 'open' || pr.merged) {
+              core.info(`PR #${prNumber} already closed/merged.`);
+              return;
+            }
+
+            const author = pr.user.login;
+            const authorLower = author.toLowerCase();
+            const isOwner = authorLower === owner.toLowerCase();
+
+            const { data: files } = await github.rest.pulls.listFiles({ owner, repo, pull_number: prNumber, per_page: 100 });
+
+            const gateResults = [];
+            let hardBlocked = false;
+            let requiresMaintainerApproval = false;
+
+            // GATE 1: ownership, path quarantine & anti-deletion
+            for (const f of files) {
+              const fn = f.filename;
+              if (f.status === 'removed') {
+                hardBlocked = true;
+                gateResults.push(`| ❌ **Gate 1: Anti-Deletion Guard** | \`${fn}\` | Deleting existing files is not permitted. |`);
+                continue;
+              }
+              if (fn === 'HALL_OF_FAME.md') {
+                if (f.deletions > 0 && !isOwner) {
+                  hardBlocked = true;
+                  gateResults.push(`| ❌ **Gate 1: Hall of Fame Integrity** | \`HALL_OF_FAME.md\` | Append-only: PR removes ${f.deletions} line(s). |`);
+                } else {
+                  gateResults.push(`| ✅ **Gate 1: Path & Ownership** | \`HALL_OF_FAME.md\` | Safe append-only (+${f.additions}). |`);
+                }
+              } else if (fn.startsWith('contributors/') && fn.endsWith('.json')) {
+                const expected = `contributors/${authorLower}.json`;
+                if (fn.toLowerCase() !== expected && !isOwner) {
+                  hardBlocked = true;
+                  gateResults.push(`| ❌ **Gate 1: Profile Ownership Lock** | \`${fn}\` | @${author} may only edit \`${expected}\`. |`);
+                } else {
+                  gateResults.push(`| ✅ **Gate 1: Profile Ownership** | \`${fn}\` | Owner verified (@${author}). |`);
+                }
+              } else if (fn.startsWith('lessons/community/') && fn.endsWith('.json')) {
+                const base = fn.split('/').pop().toLowerCase();
+                if (!base.startsWith(`${authorLower}-`) && !isOwner) {
+                  hardBlocked = true;
+                  gateResults.push(`| ❌ **Gate 1: Lesson Ownership Lock** | \`${fn}\` | Filename must start with \`${authorLower}-\`. |`);
+                } else {
+                  gateResults.push(`| ✅ **Gate 1: Lesson Ownership** | \`${fn}\` | Verified for @${author}. |`);
+                }
+              } else if (fn.startsWith('.github/')) {
+                hardBlocked = true;
+                gateResults.push(`| ❌ **Gate 1: Workflow Security Lock** | \`${fn}\` | \`.github/\` is owner-only. |`);
+              } else {
+                requiresMaintainerApproval = true;
+                gateResults.push(`| 🟡 **Gate 1: Core Docs / Code Path** | \`${fn}\` | Tier B: needs maintainer review. |`);
+              }
+            }
+
+            // GATES 2 & 3: schema validation + DLP scan
+            const forbidden = [
+              { rx: /gh[pousr]_[A-Za-z0-9_]{20,}/, name: 'Leaked GitHub token' },
+              { rx: /sk-[A-Za-z0-9]{20,}/, name: 'Leaked API secret' },
+              { rx: /<script\b/i, name: '<script> injection' },
+              { rx: /javascript:/i, name: 'javascript: URI' },
+              { rx: /https?:\/\/(?:bit\.ly|tinyurl\.com)\//i, name: 'URL shortener' },
+            ];
+
+            for (const f of files) {
+              const patch = f.patch || '';
+              for (const rule of forbidden) {
+                if (rule.rx.test(patch)) {
+                  hardBlocked = true;
+                  gateResults.push(`| ❌ **Gate 3: DLP Scan** | \`${f.filename}\` | ${rule.name} detected. |`);
+                }
+              }
+              const isJson = (f.filename.startsWith('contributors/') || f.filename.startsWith('lessons/community/')) && f.filename.endsWith('.json');
+              if (!isJson) continue;
+              try {
+                const { data: blob } = await github.rest.repos.getContent({
+                  owner: pr.head.repo.owner.login,
+                  repo: pr.head.repo.name,
+                  path: f.filename,
+                  ref: pr.head.sha,
+                });
+                const parsed = JSON.parse(Buffer.from(blob.content, 'base64').toString('utf8'));
+                if (f.filename.startsWith('contributors/')) {
+                  if (!parsed.username || String(parsed.username).toLowerCase() !== authorLower) {
+                    hardBlocked = true;
+                    gateResults.push(`| ❌ **Gate 2: JSON Schema** | \`${f.filename}\` | \`username\` must equal "${author}". |`);
+                  } else {
+                    gateResults.push(`| ✅ **Gate 2 & 3: Schema & DLP** | \`${f.filename}\` | Valid contributor JSON. |`);
+                  }
+                } else {
+                  const req = ['id', 'author', 'title', 'category', 'language', 'problem', 'solution'];
+                  const missing = req.filter(k => !parsed[k] || String(parsed[k]).trim().length < 3);
+                  if (missing.length) {
+                    hardBlocked = true;
+                    gateResults.push(`| ❌ **Gate 2: Lesson Schema** | \`${f.filename}\` | Missing: ${missing.join(', ')}. |`);
+                  } else if (String(parsed.problem || '').length < 15 || String(parsed.solution || '').length < 15) {
+                    hardBlocked = true;
+                    gateResults.push(`| ❌ **Gate 2: Lesson Quality** | \`${f.filename}\` | problem/solution need >= 15 chars. |`);
+                  } else {
+                    gateResults.push(`| ✅ **Gate 2 & 3: Lesson Schema & DLP** | \`${f.filename}\` | Valid lesson. |`);
+                  }
+                }
+              } catch (err) {
+                hardBlocked = true;
+                gateResults.push(`| ❌ **Gate 2: JSON Fetch/Syntax** | \`${f.filename}\` | ${err.message} |`);
+              }
+            }
+
+            let hasStarred = isOwner;
+            let starCheckFailed = false;
+            if (!isOwner) {
+              const lookups = [
+                async () => {
+                  for (let page = 1; page <= 10 && !hasStarred; page++) {
+                    const res = await github.rest.activity.listStargazersForRepo({ owner, repo, per_page: 100, page });
+                    hasStarred = res.data.some(u => (u.login || '').toLowerCase() === authorLower);
+                    if (res.data.length < 100) break;
+                  }
+                },
+                async () => {
+                  let cursor = null;
+                  for (let page = 0; page < 10 && !hasStarred; page++) {
+                    const q = await github.graphql('query($owner: String!, $repo: String!, $after: String) { repository(owner: $owner, name: $repo) { stargazers(first: 100, after: $after) { nodes { login } pageInfo { hasNextPage endCursor } } } }', { owner, repo, after: cursor });
+                    const conn = (q.repository && q.repository.stargazers) || {};
+                    const nodes = conn.nodes || [];
+                    hasStarred = nodes.some(n => (n.login || '').toLowerCase() === authorLower);
+                    const info = conn.pageInfo || {};
+                    if (!info.hasNextPage) break;
+                    cursor = info.endCursor;
+                  }
+                }
+              ];
+              for (const lookup of lookups) {
+                try {
+                  await lookup();
+                  starCheckFailed = false;
+                  break;
+                } catch (err) {
+                  starCheckFailed = true;
+                  core.warning('Star lookup error (' + String(err.message).slice(0, 200) + ').');
+                }
+              }
+            }
+            if (hasStarred) {
+              gateResults.push(`| ✅ **Gate 4: Star Verification (⭐)** | @${author} | Confirmed stargazer of ${owner}/${repo}. |`);
+            } else if (starCheckFailed) {
+              gateResults.push(`| ⚠️ **Gate 4: Star Verification (⭐)** | @${author} | Could not read the stargazer list in this run. Comment /recheck to retry. |`);
+            } else {
+              gateResults.push(`| ⚠️ **Gate 4: Star Verification (⭐)** | @${author} | Click ⭐ Star to unlock auto-merge. |`);
+            }
+
+            // GATE 5: PR description sanity
+            if ((pr.body || '').trim().length < 10) {
+             hardBlocked = true;
+             gateResults.push(`| ❌ **Gate 5: PR Description** | PR body | Description must be >= 10 chars. |`);
+            } else {
+             gateResults.push(`| ✅ **Gate 5: PR Description** | PR body | OK. |`);
+            }
+
+            const table = ['| Gate | File / Scope | Details |', '| :--- | :--- | :--- |', ...gateResults].join('\n');
+
+            if (hardBlocked) {
+             await github.rest.issues.createComment({
+             owner, repo, issue_number: prNumber,
+             body: `## 🛑 5-Gate Verdict: ❌ Changes Requested\n\nHi @${author}, fix the ❌ items below and push a new commit (or comment \`/recheck\`):\n\n${table}`,
+             });
+             return;
+            }
+
+            const waitMessage = starCheckFailed ? 'I could not read the stargazer list in this run. Comment /recheck to retry.' : 'Star this repo and comment /recheck; a new star also merges this pull request automatically.';
+            if (!hasStarred) {
+             await github.rest.issues.createComment({
+             owner, repo, issue_number: prNumber,
+             body: `## ⭐ 4/5 Gates Passed, @${author}!\n\n${table}\n\n👉 ${waitMessage}!`,
+             });
+             return;
+            }
+
+            if (requiresMaintainerApproval && !isOwner) {
+             try {
+             await github.rest.issues.addLabels({ owner, repo, issue_number: prNumber, labels: ['needs-maintainer-review'] });
+             } catch (e) { /* best-effort */ }
+             await github.rest.issues.createComment({
+             owner, repo, issue_number: prNumber,
+             body: `## 🟡 Pre-Flight Passed — Queued for Maintainer Review\n\n@${author}, this PR touches core paths:\n\n${table}`,
+             });
+             return;
+            }
+
+            // TIER A: approve & merge with co-author trailer
+            try {
+             await github.rest.pulls.createReview({
+             owner, repo, pull_number: prNumber, event: 'APPROVE',
+             body: `✅ 5/5 Gates passed for @${author}.`,
+             });
+            } catch (e) { /* best-effort */ }
+
+            const trailer = `Co-authored-by: ${author} <${pr.user.id}+${author}@users.noreply.github.com>`;
+            await github.rest.pulls.merge({
+             owner, repo, pull_number: prNumber,
+             merge_method: 'merge',
+             commit_title: `feat(arena): merge validated contribution #${prNumber} from @${author}`,
+             commit_message: `${trailer}\nCo-authored-by: ${owner} <${owner.toLowerCase()}@users.noreply.github.com>`,
+            });
+
+            await github.rest.issues.createComment({
+             owner, repo, issue_number: prNumber,
+             body: `## 🎉 5/5 Gates Passed — Auto-Merged, @${author}!\n\n${table}\n\n### 🏆 Progress\n- 🦈 **Pull Shark:** +1 merged PR\n- 👯 **Pair Extraordinaire:** Co-authored trailer recorded on main\n- 🧠 Next: answer a Q&A discussion to unlock **Galaxy Brain**`,
+            });

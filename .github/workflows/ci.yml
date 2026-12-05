@@ -1,0 +1,58 @@
+name: "CI — Validate Workflows, Schemas & CLI"
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyyaml
+      - name: Parse every workflow YAML
+        run: python3 scripts/validate_workflows.py
+      - name: Node-check every embedded script
+        run: python3 scripts/node_check_workflows.py
+
+  validate-content:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate contributors and lessons schemas
+        run: python3 scripts/validate_submission.py
+
+  test-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: CLI smoke test
+        env:
+          ACHIEVS_REPO: dummy/dummy
+        run: |
+          python3 scripts/arena_cli.py --help
+          python3 scripts/arena_cli.py --plan
+
+  test-behavior:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyyaml
+      - name: Behavior tests for the bots and the command line tool
+        run: python3 -m unittest discover -s tests -p "test_*.py"

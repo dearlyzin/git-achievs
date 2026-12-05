@@ -1,0 +1,15 @@
+name: "🎓 Career Profile Audit"
+description: "Get a 100-point scorecard of your GitHub profile. The bot closes the issue in seconds."
+title: "[Audit] Career profile scorecard"
+labels: ["career-audit"]
+body:
+ - type: markdown
+ attributes:
+ value: "Submit this issue. The auditor bot scores your profile out of 100, posts the scorecard and closes the issue."
+ - type: input
+ id: goal
+ attributes:
+ label: "What role are you aiming for? (optional)"
+ placeholder: "Backend developer"
+ validations:
+ required: false
